@@ -888,7 +888,7 @@ local function loadGameScript(gameId)
         warn("[Exlumia] Game not supported: " .. gameId)
         return false
     end
-    local url = BASE_URL .. path
+    local url = path:match("^https?://") and path or (BASE_URL .. path)
     local ok, src = pcall(function()
         return game:HttpGet(url)
     end)
