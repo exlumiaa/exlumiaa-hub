@@ -1,11 +1,11 @@
 {
-    "10503838245":  "https://vss.pandauth.com/virtual/file/2227ccd91d114afb",
-    "10667357873":  "https://vss.pandauth.com/virtual/file/ab72b325c7c648f5",
-    "10684750879":  "https://vss.pandauth.com/virtual/file/f6f5c55acb1c4d18",
-    "10690360998":  "https://vss.pandauth.com/virtual/file/919f971a14934acc",
-    "10717002748":  "https://vss.pandauth.com/virtual/file/c0a08617f9c9452b",
-    "10741654282":  "https://vss.pandauth.com/virtual/file/e0be4df5508c49b2",
-    "10764497964":  "https://vss.pandauth.com/virtual/file/6308db6086584587",
+    "10503838245":  "games/pop-bubbles.luau",
+    "10667357873":  "games/dreamcar-collection.luau",
+    "10684750879":  "games/loot-to-forge.luau",
+    "10690360998":  "games/jump-for-animals.luau",
+    "10717002748":  "games/plus-1-dmg.luau",
+    "10741654282":  "games/build-kill-zombies.luau",
+    "10764497964":  "games/backstreet-survival.luau",
     "10765288803":  "games/break-and-steal-an-egg.luau",
     "10765298801":  "games/plus-1-stone-skipping.luau",
     "10766138478":  "games/plus-1-strength-for-eggs.luau",
@@ -21,8 +21,8 @@
     "10769671316":  "games/survive-your-ideas.luau",
     "10772946647":  "games/do-not-stop.luau",
     "10773416193":  "games/voxel-wars.luau",
-    "2992873140":  "https://vss.pandauth.com/virtual/file/e6d87ec154004811",
+    "2992873140":  "games/emergency-hamburg.luau",
     "10772133952":  "games/summon-pet-army.luau",
     "10773971368":  "games/barber-empire.luau",
-    "10777305926":  "https://vss.pandauth.com/virtual/file/f9e6db4540f44160"
+    "10777305926":  "games/untitled-monkey-game.luau"
 }
