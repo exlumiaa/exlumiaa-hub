@@ -904,7 +904,7 @@ end
 local Config = {
     -- visuals
     espEnabled = false,
-    espTiers = { Easy = false, Hard = false, Rare = true, Boss = true, Chase = true, Divine = true },
+    espTiers = { Easy = false, Hard = false, Rare = true, Boss = true, Chase = true, Divine = true, Shroud = true },
     espMaxDist = 5000,
     espMaxCount = 40,
     espBox = true,
@@ -918,18 +918,19 @@ local Config = {
     -- farm
     farmEnabled = false,
     farmZone = "Auto",
-    farmTiers = { Easy = true, Hard = true, Rare = true, Boss = true, Chase = true, Divine = true },
+    farmTiers = { Easy = true, Hard = true, Rare = true, Boss = true, Chase = true, Divine = true, Shroud = true },
     farmDelay = 1,
-    farmOffset = 6,
+    farmOffset = 9,
     farmSummon = true,
     farmStopFull = true,
     farmRecover = 6,
-    farmMaxFaints = 3,
     skipBeatenBoss = true,
     bossBlockTime = 370,
     powerMatch = true,
     powerRatio = 50,
     autoDrum = false,
+    divineSniper = false,
+    autoPunch = false,
     -- army
     autoSell = false,
     sellMaxRank = 1,
@@ -1308,7 +1309,7 @@ Soul.OnClientEvent:Connect(function(action, id, data)
 end)
 
 local armyFullAt = 0
-local farmToggle, farmZoneDropdown, drumToggle
+local farmToggle, farmZoneDropdown, drumToggle, sniperToggle, offsetSlider
 
 -- ================================================================
 -- BOSS ROUND BLOCK
@@ -1419,7 +1420,7 @@ end)
 -- ================================================================
 -- FARM
 -- ================================================================
-local farm = { lastMove = 0, lastBuy = 0, lastSell = 0, lastSoul = 0, downSince = nil, recoverUntil = 0, downs = {}, powerSkipped = 0 }
+local farm = { lastMove = 0, lastBuy = 0, lastSell = 0, lastSoul = 0, downSince = nil, recoverUntil = 0, powerSkipped = 0 }
 
 local powerCache = { at = 0, value = 0 }
 
@@ -1493,8 +1494,10 @@ end
 local function pickTarget(myPos)
     local w = Workspace:FindFirstChild("WildCreatures")
     if not w then return nil end
-    local wantZone = (Config.farmZone ~= "Auto" and Config.farmZone ~= "Current") and Config.farmZone or nil
-    local curZone = currentZoneId()
+    -- Auto follows the zone the player is standing in (or the last unlocked one
+    -- from camp). Without this filter the farm picked the nearest creature in
+    -- any loaded zone, which walked it out of the selected zone.
+    local wantZone = desiredZone()
 
     local budget = math.huge
     if Config.powerMatch then
@@ -1507,13 +1510,8 @@ local function pickTarget(myPos)
     for _, m in ipairs(w:GetChildren()) do
         local info = creatureInfo(m)
         if info and info.hp > 0 and tierAllowed(info.tier, Config.farmTiers)
-            and not (Config.skipBeatenBoss and info.tier == "Boss" and bossBlocked(info.kind)) then
-            local zoneOk = true
-            if wantZone then
-                zoneOk = info.zone == wantZone
-            elseif Config.farmZone == "Current" and curZone then
-                zoneOk = info.zone == curZone
-            end
+            and not (Config.skipBeatenBoss and bossBlocked(info.kind)) then
+            local zoneOk = (not wantZone) or info.zone == wantZone
             local affordable = true
             if zoneOk and budget ~= math.huge then
                 local cp = creaturePower(info)
@@ -1531,13 +1529,13 @@ local function pickTarget(myPos)
     return best
 end
 
-local function summonPending(myPos)
+local function summonPending(myPos, anyTier)
     if not Config.farmSummon then return false end
     local now = os.clock()
     for id, s in pairs(souls) do
         if now - s.at > 25 then
             souls[id] = nil
-        elseif s.pos and TIER_RANK[s.tier] and Config.farmTiers[s.tier] then
+        elseif s.pos and TIER_RANK[s.tier] and (anyTier or Config.farmTiers[s.tier]) then
             souls[id] = nil
             local h = hrp()
             if h then
@@ -1554,6 +1552,93 @@ local function summonPending(myPos)
     return false
 end
 
+-- own followers trail ~1.5s behind a long CFrame jump; punching before they
+-- land is what lets the wild pet hit the player instead of the army
+local function armyNear(pos, radius)
+    local f = Workspace:FindFirstChild("Followers")
+    if not f then return true end
+    local prefix = LP.Name .. "_"
+    local best, found = math.huge, false
+    for _, m in ipairs(f:GetChildren()) do
+        if m.Name:sub(1, #prefix) == prefix and m.PrimaryPart then
+            found = true
+            local d = (m.PrimaryPart.Position - pos).Magnitude
+            if d < best then best = d end
+        end
+    end
+    return (not found) or best <= radius
+end
+
+-- pets don't follow a long CFrame jump; snap own army next to the player so it
+-- isn't left behind to be hit while trailing. only move pets that are far off.
+local function snapArmy(radius)
+    local h = hrp()
+    local f = Workspace:FindFirstChild("Followers")
+    if not (h and f) then return end
+    local prefix = LP.Name .. "_"
+    for _, m in ipairs(f:GetChildren()) do
+        local pp = m:IsA("Model") and m.PrimaryPart
+        if pp and m.Name:sub(1, #prefix) == prefix then
+            local off = pp.Position - h.Position
+            if off.Magnitude > (radius or 22) then
+                off = Vector3.new(off.X, 0, off.Z)
+                if off.Magnitude < 0.5 then off = Vector3.new(1, 0, 0) else off = off.Unit end
+                pp.CFrame = CFrame.new(h.Position + off * 4 + Vector3.new(0, 2, 0))
+            end
+        end
+    end
+end
+
+-- strict version for the farm: no followers at all means the army is still down,
+-- so do not treat that as "ready"
+local function armyReady(pos, radius)
+    local f = Workspace:FindFirstChild("Followers")
+    if not f then return false end
+    local prefix = LP.Name .. "_"
+    for _, m in ipairs(f:GetChildren()) do
+        if m.Name:sub(1, #prefix) == prefix and m.PrimaryPart
+            and (m.PrimaryPart.Position - pos).Magnitude <= radius then
+            return true
+        end
+    end
+    return false
+end
+
+-- keeps the player at a fixed horizontal distance while the punch cooldown
+-- runs, so the creature cannot walk into attack range between punches.
+-- Stand on the floor at the ring, not at the pet's root height: a Y above the
+-- terrain gets pulled back down by the server (the up/down bob), and copying
+-- the pet's bobbing root bobs too. A fixed own Y sinks on slopes, so probe.
+local function standOff(part, dist, fixedY)
+    local h = hrp()
+    if not h or not part then return end
+    local off = h.Position - part.Position
+    off = Vector3.new(off.X, 0, off.Z)
+    if off.Magnitude < 0.5 then off = Vector3.new(1, 0, 0) else off = off.Unit end
+    local x = part.Position.X + off.X * dist
+    local z = part.Position.Z + off.Z * dist
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.IgnoreWater = true
+    local ex = { h.Parent, part.Parent }
+    for _, name in ipairs({ "WildCreatures", "Followers" }) do
+        local f = Workspace:FindFirstChild(name)
+        if f then ex[#ex + 1] = f end
+    end
+    params.FilterDescendantsInstances = ex
+
+    -- our own standing height above the floor, ~3 studs for a normal rig
+    local stand = 3
+    local below = Workspace:Raycast(h.Position + Vector3.new(0, 5, 0), Vector3.new(0, -200, 0), params)
+    if below then
+        local d = h.Position.Y - below.Position.Y
+        if d > 1 and d < 8 then stand = d end
+    end
+    local hit = Workspace:Raycast(Vector3.new(x, part.Position.Y + 300, z), Vector3.new(0, -1000, 0), params)
+    h.CFrame = CFrame.new(Vector3.new(x, hit and (hit.Position.Y + stand) or (fixedY or (part.Position.Y + 2)), z))
+end
+
 local function farmStep()
     local h = hrp()
     local humanoid = hum()
@@ -1566,17 +1651,11 @@ local function farmStep()
     if dead then
         if not farm.downSince then
             farm.downSince = now
-            table.insert(farm.downs, now)
-            for i = #farm.downs, 1, -1 do
-                if now - farm.downs[i] > 90 then table.remove(farm.downs, i) end
-            end
-            if #farm.downs >= Config.farmMaxFaints then
-                Config.farmEnabled = false
-                if farmToggle then pcall(function() farmToggle:Set(false) end) end
-                if notify then
-                    notify("Farm", "Paused - fainted " .. #farm.downs .. "x in 90s", "warning")
-                end
-            end
+            powerCache.at = 0
+            local kp = farm.standPart
+            local km = kp and kp.Parent
+            local kkind = km and km:GetAttribute("Kind")
+            if kkind then blockedBosses[kkind] = os.clock() + Config.bossBlockTime end
         end
         task.wait(0.5)
         return
@@ -1591,11 +1670,11 @@ local function farmStep()
         task.wait(0.3)
         return
     end
-
     if summonPending(h.Position) then return end
 
     local target = pickTarget(h.Position)
     if not target then
+        farm.standPart, farm.standY = nil, nil
         local now = os.clock()
         if farm.powerSkipped > 0 and now - (farm.lastPowerNote or 0) > 30 then
             farm.lastPowerNote = now
@@ -1606,6 +1685,7 @@ local function farmStep()
         if now - farm.lastMove > 3 then
             farm.lastMove = now
             h.CFrame = CFrame.new(zoneAnchor(desiredZone()))
+            snapArmy(22)
         end
         task.wait(1)
         return
@@ -1614,13 +1694,23 @@ local function farmStep()
     local part = target.PrimaryPart
     if not part then task.wait(0.3) return end
 
-    local off = (h.Position - part.Position)
-    off = Vector3.new(off.X, 0, off.Z)
-    if off.Magnitude < 0.5 then off = Vector3.new(1, 0, 0) else off = off.Unit end
-    h.CFrame = CFrame.new(part.Position + Vector3.new(0, 2, 0) + off * Config.farmOffset)
-    task.wait(0.12)
+    if farm.standPart ~= part then
+        farm.standPart, farm.standY = part, part.Position.Y + 2
+    end
 
-    if not Config.farmEnabled or stale() then return end
+    standOff(part, Config.farmOffset, farm.standY)
+    snapArmy(22)
+    local t0 = os.clock()
+    while Config.farmEnabled and not stale() and os.clock() - t0 < 15
+        and not armyReady(h.Position, 22) do
+        task.wait(0.15)
+        local hu = hum()
+        if not hu or hu.Health <= 0 then break end
+        if part.Parent then standOff(part, Config.farmOffset, farm.standY) end
+    end
+
+    if not Config.farmEnabled or stale() or not part.Parent then return end
+    if not armyReady(h.Position, 22) then return end
     Punch:FireServer(target)
     farm.lastMove = os.clock()
 
@@ -1633,7 +1723,13 @@ local function farmStep()
         task.spawn(function() buySlot() end)
     end
 
-    task.wait(Config.farmDelay)
+    local waitUntil = os.clock() + Config.farmDelay
+    while Config.farmEnabled and not stale() and os.clock() < waitUntil do
+        task.wait(0.12)
+        local hu = hum()
+        if not hu or hu.Health <= 0 then break end
+        if part.Parent then standOff(part, Config.farmOffset, farm.standY) end
+    end
 end
 
 task.spawn(function()
@@ -1647,10 +1743,45 @@ task.spawn(function()
     end
 end)
 
+-- standalone auto punch: hit the nearest wild pet in range without moving
+local function nearestPunchTarget(pos, range)
+    local w = Workspace:FindFirstChild("WildCreatures")
+    if not w then return nil end
+    local best, bestDist
+    for _, m in ipairs(w:GetChildren()) do
+        local info = creatureInfo(m)
+        if info and info.hp > 0 and m.PrimaryPart then
+            local d = (m.PrimaryPart.Position - pos).Magnitude
+            if d <= range and (not bestDist or d < bestDist) then best, bestDist = m, d end
+        end
+    end
+    return best
+end
+
+task.spawn(function()
+    local nextPunch = 0
+    while not stale() do
+        if Config.autoPunch and not Config.divineSniper then
+            local h, humanoid = hrp(), hum()
+            if h and humanoid and humanoid.Health > 0 and os.clock() >= nextPunch then
+                local target = nearestPunchTarget(h.Position, 11)
+                if target then
+                    Punch:FireServer(target)
+                    nextPunch = os.clock() + 1
+                end
+            end
+            task.wait(0.15)
+        else
+            nextPunch = 0
+            task.wait(0.3)
+        end
+    end
+end)
+
 -- auto drum: park on the plot drum spot so the server keeps Drumming=true
 task.spawn(function()
     while not stale() do
-        if Config.autoDrum and not Config.farmEnabled then
+        if Config.autoDrum and not Config.farmEnabled and not Config.divineSniper then
             local spot = drumSpot()
             local h = hrp()
             if spot and h and (h.Position - spot.Position).Magnitude > 4 then
@@ -1658,6 +1789,134 @@ task.spawn(function()
             end
         end
         task.wait(1)
+    end
+end)
+
+-- ================================================================
+-- DIVINE SNIPER
+-- ================================================================
+-- idles on the plot HomeSpot and dives only when a Divine is summoned
+local sniper = { target = nil, gid = nil, untilT = 0, recoverUntil = 0, warnAt = 0, blocked = {}, wasAlive = false }
+
+local function zoneUnlocked(id)
+    if not id or id == "Zone1" then return true end
+    return LP:GetAttribute(id .. "Unlocked") == true
+end
+
+local function divineBlocked(gid)
+    local untilT = gid and sniper.blocked[gid]
+    if not untilT then return false end
+    if os.clock() > untilT then
+        sniper.blocked[gid] = nil
+        return false
+    end
+    return true
+end
+
+local function findDivine()
+    local w = Workspace:FindFirstChild("WildCreatures")
+    if not w then return nil end
+    local h = hrp()
+    local myPos = h and h.Position or CAMP_POS
+    local best, bestDist
+    for _, m in ipairs(w:GetChildren()) do
+        local info = creatureInfo(m)
+        if info and info.tier == "Divine" and info.hp > 0 then
+            if not zoneUnlocked(info.zone) then
+                if os.clock() - sniper.warnAt > 30 then
+                    sniper.warnAt = os.clock()
+                    if notify then
+                        notify("Divine", info.display .. " in " .. tostring(info.zone) .. " - zone locked", "warning")
+                    end
+                end
+            elseif not divineBlocked(info.gid) then
+                local d = (m.PrimaryPart.Position - myPos).Magnitude
+                if not bestDist or d < bestDist then best, bestDist = m, d end
+            end
+        end
+    end
+    return best
+end
+
+task.spawn(function()
+    while not stale() do
+        local h, humanoid = hrp(), hum()
+        if not Config.divineSniper or Config.farmEnabled then
+            sniper.target, sniper.gid = nil, nil
+            task.wait(0.4)
+        elseif not h or not humanoid or humanoid.Health <= 0 then
+            if sniper.wasAlive then
+                sniper.wasAlive = false
+                sniper.recoverUntil = os.clock() + math.max(3, Config.farmRecover)
+                if sniper.gid then sniper.blocked[sniper.gid] = os.clock() + 120 end
+                sniper.target, sniper.gid = nil, nil
+            end
+            task.wait(0.5)
+        elseif os.clock() < sniper.recoverUntil then
+            task.wait(0.3)
+        else
+            sniper.wasAlive = true
+            if summonPending(h.Position, true) then
+                task.wait(0.2)
+            else
+                if sniper.target then
+                    local tinfo = creatureInfo(sniper.target)
+                    if not sniper.target.Parent or not tinfo or tinfo.hp <= 0 then
+                        sniper.target, sniper.gid = nil, nil
+                    end
+                end
+                if not sniper.target then
+                    sniper.target = findDivine()
+                    if sniper.target then
+                        sniper.gid = sniper.target:GetAttribute("Gid")
+                        local tp = sniper.target.PrimaryPart
+                        sniper.standPart, sniper.standY = tp, tp and (tp.Position.Y + 2)
+                        sniper.untilT = os.clock() + 60
+                        local info = creatureInfo(sniper.target)
+                        if notify then
+                            notify("Divine", (info and info.display or "Divine") .. " summoned - diving", "success")
+                        end
+                    end
+                end
+                if not sniper.target then
+                    local home = plotSpot("HomeSpot")
+                    if home and (h.Position - home.Position).Magnitude > 5 then
+                        h.CFrame = CFrame.new(home.Position + Vector3.new(0, 3, 0))
+                    end
+                    task.wait(0.4)
+                elseif os.clock() > sniper.untilT then
+                    if sniper.gid then sniper.blocked[sniper.gid] = os.clock() + 120 end
+                    if notify then notify("Divine", "Gave up after 60s", "warning") end
+                    sniper.target, sniper.gid = nil, nil
+                else
+                    local part = sniper.target.PrimaryPart
+                    if not part then
+                        sniper.target, sniper.gid = nil, nil
+                    else
+                        standOff(part, Config.farmOffset, sniper.standY)
+                        local t0 = os.clock()
+                        while Config.divineSniper and not stale() and os.clock() - t0 < 3
+                            and not armyNear(h.Position, 22) do
+                            task.wait(0.15)
+                            local hu = hum()
+                            if not hu or hu.Health <= 0 then break end
+                            if part.Parent then standOff(part, Config.farmOffset, sniper.standY) end
+                        end
+                        local hu = hum()
+                        if Config.divineSniper and not stale() and part.Parent and hu and hu.Health > 0 then
+                            Punch:FireServer(sniper.target)
+                            local waitUntil = os.clock() + math.max(1, Config.farmDelay)
+                            while Config.divineSniper and not stale() and os.clock() < waitUntil do
+                                task.wait(0.12)
+                                local hu2 = hum()
+                                if not hu2 or hu2.Health <= 0 then break end
+                                if part.Parent then standOff(part, Config.farmOffset, sniper.standY) end
+                            end
+                        end
+                    end
+                end
+            end
+        end
     end
 end)
 
@@ -1765,6 +2024,17 @@ local function teleportTo(pos)
     if not h or not pos then return false end
     h.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0))
     return true
+end
+
+-- the buttons used to drop the player right on top of the creature; use the
+-- same stand-off ring the farm uses so it cannot land the first hit
+local function teleportNear(part)
+    local h = hrp()
+    if not h or not part then return false end
+    local off = h.Position - part.Position
+    off = Vector3.new(off.X, 0, off.Z)
+    if off.Magnitude < 0.5 then off = Vector3.new(1, 0, 0) else off = off.Unit end
+    return teleportTo(part.Position + off * Config.farmOffset)
 end
 
 -- ================================================================
@@ -1902,7 +2172,20 @@ local function autosaveWrap(sub)
                         return r
                     end
                 end
-                return raw(self, opts)
+                local el = raw(self, opts)
+                -- Toggle and Slider Set already fire the callback; Dropdown and
+                -- Input only repaint the widget. Without this a loaded Zone12
+                -- left Config.farmZone at Auto while the UI showed Zone12.
+                local silentSet = (m == "AddDropdown" or m == "AddInput")
+                if silentSet and type(el) == "table" and type(el.Set) == "function"
+                    and type(opts) == "table" and type(opts.Callback) == "function" then
+                    local set = el.Set
+                    el.Set = function(_, v)
+                        set(_, v)
+                        opts.Callback(v)
+                    end
+                end
+                return el
             end
         end
     end
@@ -1954,7 +2237,7 @@ WildSub:AddSlider({ Name = "Max Distance", Min = 100, Max = 12000, Default = 500
     Flag = "spa_dist", Callback = function(v) Config.espMaxDist = v end })
 
 WildSub:AddSection("Tiers")
-for _, tier in ipairs({ "Easy", "Hard", "Rare", "Boss", "Chase", "Divine" }) do
+for _, tier in ipairs({ "Easy", "Hard", "Rare", "Boss", "Chase", "Divine", "Shroud" }) do
     local key = tier
     WildSub:AddToggle({ Name = key, Flag = "spa_t_" .. string.lower(key), Default = Config.espTiers[key],
         Callback = function(v) Config.espTiers[key] = v end })
@@ -1976,13 +2259,19 @@ local FarmSub = FarmTab:AddSubTab("Auto Farm")
 autosaveWrap(FarmSub)
 FarmSub:AddSection("Farm")
 farmToggle = FarmSub:AddToggle({ Name = "Auto Farm", Flag = "spa_farm", Default = false,
-    Callback = function(v) Config.farmEnabled = v end })
+    Callback = function(v)
+        Config.farmEnabled = v
+        if v then
+            Config.divineSniper = false
+            if sniperToggle then pcall(function() sniperToggle:Set(false) end) end
+        end
+    end })
 
 farmZoneDropdown = FarmSub:AddDropdown({ Name = "Zone", Options = farmZoneOptions(), Default = "Auto",
     Flag = "spa_zone", Callback = function(v) Config.farmZone = v end })
 FarmSub:AddSlider({ Name = "Punch Delay", Min = 1, Max = 3, Default = 1, Suffix = " s",
     Flag = "spa_delay", Callback = function(v) Config.farmDelay = v end })
-FarmSub:AddSlider({ Name = "Stand Off Distance", Min = 2, Max = 10, Default = 6, Suffix = " studs",
+offsetSlider = FarmSub:AddSlider({ Name = "Stand Off Distance", Min = 2, Max = 10, Default = 9, Suffix = " studs",
     Flag = "spa_offset", Callback = function(v) Config.farmOffset = v end })
 FarmSub:AddToggle({ Name = "Auto Summon Souls", Flag = "spa_summon", Default = true,
     Callback = function(v) Config.farmSummon = v end })
@@ -1990,8 +2279,6 @@ FarmSub:AddToggle({ Name = "Stop When Army Full", Flag = "spa_full", Default = t
     Callback = function(v) Config.farmStopFull = v end })
 FarmSub:AddSlider({ Name = "Recover After Faint", Min = 2, Max = 15, Default = 6, Suffix = " s",
     Flag = "spa_recover", Callback = function(v) Config.farmRecover = v end })
-FarmSub:AddSlider({ Name = "Pause After Faints", Min = 1, Max = 6, Default = 3, Suffix = " in 90s",
-    Flag = "spa_maxfaints", Callback = function(v) Config.farmMaxFaints = v end })
 FarmSub:AddToggle({ Name = "Skip Beaten Bosses", Flag = "spa_skipboss", Default = true,
     Callback = function(v) Config.skipBeatenBoss = v end })
 FarmSub:AddToggle({ Name = "Power Match", Flag = "spa_powermatch", Default = true,
@@ -1999,12 +2286,26 @@ FarmSub:AddToggle({ Name = "Power Match", Flag = "spa_powermatch", Default = tru
 FarmSub:AddSlider({ Name = "Power Budget", Min = 10, Max = 200, Default = 50, Suffix = " %",
     Flag = "spa_powerratio", Callback = function(v) Config.powerRatio = v end })
 
+FarmSub:AddSection("Combat")
+FarmSub:AddToggle({ Name = "Auto Punch", Flag = "spa_autopunch", Default = false,
+    Callback = function(v) Config.autoPunch = v end })
+
 FarmSub:AddSection("Tiers")
-for _, tier in ipairs({ "Easy", "Hard", "Rare", "Boss", "Chase", "Divine" }) do
+for _, tier in ipairs({ "Easy", "Hard", "Rare", "Boss", "Chase", "Divine", "Shroud" }) do
     local key = tier
     FarmSub:AddToggle({ Name = key, Flag = "spa_ft_" .. string.lower(key), Default = Config.farmTiers[key],
         Callback = function(v) Config.farmTiers[key] = v end })
 end
+
+FarmSub:AddSection("Divine Sniper")
+sniperToggle = FarmSub:AddToggle({ Name = "Stay Home + Snipe Divine", Flag = "spa_sniper", Default = false,
+    Callback = function(v)
+        Config.divineSniper = v
+        if v then
+            Config.farmEnabled = false
+            if farmToggle then pcall(function() farmToggle:Set(false) end) end
+        end
+    end })
 
 local ArmySub = FarmTab:AddSubTab("Army")
 autosaveWrap(ArmySub)
@@ -2012,7 +2313,7 @@ ArmySub:AddSection("Automation")
 ArmySub:AddToggle({ Name = "Auto Sell Storage", Flag = "spa_sell", Default = false,
     Callback = function(v) Config.autoSell = v end })
 ArmySub:AddDropdown({ Name = "Sell Up To Tier",
-    Options = { "Easy", "Hard", "Rare", "Boss", "Chase", "Divine" }, Default = "Easy",
+    Options = { "Easy", "Hard", "Rare", "Boss", "Chase", "Divine", "Shroud" }, Default = "Easy",
     Flag = "spa_sellrank",
     Callback = function(v)
         Config.sellMaxRank = TIER_RANK[v] or 1
@@ -2134,7 +2435,7 @@ TpSub:AddButton({ Name = "Teleport to Nearest Target", Primary = true,
     Callback = function()
         local list = collectWild()
         if #list == 0 then notify("Teleport", "No creature matches the ESP filters", "warning") return end
-        teleportTo(list[1].m.PrimaryPart.Position + Vector3.new(0, 4, 0))
+        teleportNear(list[1].m.PrimaryPart)
         notify("Teleport", list[1].info.display, "success")
     end })
 TpSub:AddButton({ Name = "Teleport to Nearest Divine / Chase",
@@ -2142,7 +2443,7 @@ TpSub:AddButton({ Name = "Teleport to Nearest Divine / Chase",
         local list = collectWild()
         for _, item in ipairs(list) do
             if item.info.tier == "Divine" or item.info.tier == "Chase" then
-                teleportTo(item.m.PrimaryPart.Position + Vector3.new(0, 4, 0))
+                teleportNear(item.m.PrimaryPart)
                 notify("Teleport", item.info.display, "success")
                 return
             end
@@ -2178,6 +2479,7 @@ SafeSub:AddButton({ Name = "Panic - Disable All", Primary = true,
     Callback = function()
         Config.espEnabled = false
         Config.farmEnabled = false
+        Config.autoPunch = false
         Config.autoDrum = false
         Config.autoSell = false
         Config.speedEnabled = false
@@ -2279,8 +2581,14 @@ pcall(function() Library:LoadConfig("default") end)
 -- a saved config must never start a teleporting farm or drum loop on load
 Config.farmEnabled = false
 Config.autoDrum = false
+Config.divineSniper = false
 if farmToggle then pcall(function() farmToggle:Set(false) end) end
 if drumToggle then pcall(function() drumToggle:Set(false) end) end
+if sniperToggle then pcall(function() sniperToggle:Set(false) end) end
+
+-- old configs saved the pre-fix 6-stud offset, which lets the pet hit first
+if Config.farmOffset < 9 then Config.farmOffset = 9 end
+if offsetSlider then pcall(function() offsetSlider:Set(Config.farmOffset) end) end
 
 -- keep the zone dropdown in step with unlocks
 task.spawn(function()
@@ -2328,8 +2636,14 @@ getgenv().__spa = {
     applyNoclip = applyNoclip,
     drumSpot = drumSpot,
     farmState = function()
-        return { down = farm.downSince ~= nil, recoverUntil = farm.recoverUntil, downs = #farm.downs }
+        return { down = farm.downSince ~= nil, recoverUntil = farm.recoverUntil }
     end,
+    sniper = function()
+        return { enabled = Config.divineSniper, hasTarget = sniper.target ~= nil, gid = sniper.gid,
+            untilT = sniper.untilT, recoverUntil = sniper.recoverUntil }
+    end,
+    armyNear = armyNear,
+    armyReady = armyReady,
     blockedBosses = function()
         local out = {}
         for kind, expire in pairs(blockedBosses) do out[kind] = math.floor(expire - os.clock()) end
