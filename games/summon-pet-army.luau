@@ -1762,7 +1762,9 @@ local function nearestPunchTarget(pos, range)
     local best, bestDist
     for _, m in ipairs(w:GetChildren()) do
         local info = creatureInfo(m)
-        if info and info.hp > 0 and m.PrimaryPart then
+        if info and info.hp > 0 and m.PrimaryPart
+            and tierAllowed(info.tier, Config.farmTiers)
+            and not (Config.skipBeatenBoss and info.tier == "Boss" and bossBlocked(info.kind)) then
             local d = (m.PrimaryPart.Position - pos).Magnitude
             if d <= range and (not bestDist or d < bestDist) then best, bestDist = m, d end
         end
@@ -2248,7 +2250,7 @@ WildSub:AddToggle({ Name = "Divine / Chase Alert", Flag = "spa_alert", Default =
 WildSub:AddSlider({ Name = "Max Distance", Min = 100, Max = 12000, Default = 5000, Suffix = " studs",
     Flag = "spa_dist", Callback = function(v) Config.espMaxDist = v end })
 
-WildSub:AddSection("Tiers")
+WildSub:AddSection("ESP Tiers (visual only)")
 for _, tier in ipairs({ "Easy", "Hard", "Rare", "Boss", "Chase", "Divine", "Shroud", "Mythic", "Secret", "Eternal", "Transcendent" }) do
     local key = tier
     WildSub:AddToggle({ Name = key, Flag = "spa_t_" .. string.lower(key), Default = Config.espTiers[key],
@@ -2291,7 +2293,7 @@ FarmSub:AddToggle({ Name = "Stop When Army Full", Flag = "spa_full", Default = t
     Callback = function(v) Config.farmStopFull = v end })
 FarmSub:AddSlider({ Name = "Recover After Faint", Min = 2, Max = 15, Default = 6, Suffix = " s",
     Flag = "spa_recover", Callback = function(v) Config.farmRecover = v end })
-FarmSub:AddToggle({ Name = "Skip Beaten Bosses", Flag = "spa_skipboss", Default = true,
+FarmSub:AddToggle({ Name = "Skip Defeated Bosses", Flag = "spa_skipboss", Default = true,
     Callback = function(v) Config.skipBeatenBoss = v end })
 FarmSub:AddToggle({ Name = "Power Match", Flag = "spa_powermatch", Default = true,
     Callback = function(v) Config.powerMatch = v end })
@@ -2302,7 +2304,7 @@ FarmSub:AddSection("Combat")
 FarmSub:AddToggle({ Name = "Auto Punch", Flag = "spa_autopunch", Default = false,
     Callback = function(v) Config.autoPunch = v end })
 
-FarmSub:AddSection("Tiers")
+FarmSub:AddSection("Farm Tiers (targets)")
 for _, tier in ipairs({ "Easy", "Hard", "Rare", "Boss", "Chase", "Divine", "Shroud", "Mythic", "Secret", "Eternal", "Transcendent" }) do
     local key = tier
     FarmSub:AddToggle({ Name = key, Flag = "spa_ft_" .. string.lower(key), Default = Config.farmTiers[key],
