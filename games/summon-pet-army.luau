@@ -904,7 +904,8 @@ end
 local Config = {
     -- visuals
     espEnabled = false,
-    espTiers = { Easy = false, Hard = false, Rare = true, Boss = true, Chase = true, Divine = true, Shroud = true },
+    espTiers = { Easy = false, Hard = false, Rare = true, Boss = true, Chase = true, Divine = true, Shroud = true,
+        Mythic = true, Secret = true, Eternal = true, Transcendent = true },
     espMaxDist = 5000,
     espMaxCount = 40,
     espBox = true,
@@ -918,7 +919,8 @@ local Config = {
     -- farm
     farmEnabled = false,
     farmZone = "Auto",
-    farmTiers = { Easy = true, Hard = true, Rare = true, Boss = true, Chase = true, Divine = true, Shroud = true },
+    farmTiers = { Easy = true, Hard = true, Rare = true, Boss = true, Chase = true, Divine = true, Shroud = true,
+        Mythic = false, Secret = false, Eternal = false, Transcendent = false },
     farmDelay = 1,
     farmOffset = 9,
     farmSummon = true,
@@ -971,7 +973,8 @@ local SoulChoice = Remotes:WaitForChild("SoulChoice")
 local ArmyAction = Remotes:WaitForChild("ArmyAction")
 local ArmyFull = Remotes:WaitForChild("ArmyFull")
 
-local TIER_RANK = { Easy = 1, Hard = 2, Rare = 3, Boss = 4, Chase = 5, Divine = 6, Shroud = 7 }
+local TIER_RANK = { Easy = 1, Hard = 2, Rare = 3, Boss = 4, Chase = 5, Divine = 6, Shroud = 7,
+    Mythic = 8, Secret = 9, Eternal = 10, Transcendent = 11 }
 local TIER_COLOR = {
     Easy = Color3.fromRGB(190, 190, 190),
     Hard = Color3.fromRGB(120, 210, 130),
@@ -980,6 +983,10 @@ local TIER_COLOR = {
     Chase = Color3.fromRGB(200, 120, 255),
     Divine = Color3.fromRGB(255, 215, 0),
     Shroud = Color3.fromRGB(170, 90, 255),
+    Mythic = Color3.fromRGB(255, 105, 180),
+    Secret = Color3.fromRGB(255, 80, 80),
+    Eternal = Color3.fromRGB(80, 220, 220),
+    Transcendent = Color3.fromRGB(255, 255, 255),
 }
 local SIZE_NAME = { "Tiny", "Small", "Medium", "Big", "Huge" }
 -- zone midpoints along Z (Config.Zones ZMin/ZMax); the map is a strip at X=0
@@ -1016,10 +1023,15 @@ local function hum()
     return c and c:FindFirstChildOfClass("Humanoid")
 end
 
+local function canonTier(t)
+    if type(t) ~= "string" then return nil end
+    local k = t:sub(1, 1):upper() .. t:sub(2):lower()
+    return TIER_RANK[k] and k or nil
+end
+
 local function tierOf(kind)
     local d = CreatureData and CreatureData[kind]
-    if d and d.Tier then return d.Tier end
-    return "Easy"
+    return canonTier(d and d.Tier) or "Unknown"
 end
 
 local function sizeName(size)
@@ -1032,7 +1044,7 @@ local function creatureInfo(m)
     if not part then return nil end
     local kind = m:GetAttribute("Kind")
     if not kind then return nil end
-    local tier = m:GetAttribute("Tier") or tierOf(kind)
+    local tier = canonTier(m:GetAttribute("Tier")) or tierOf(kind)
     return {
         kind = kind,
         tier = tier,
@@ -2237,7 +2249,7 @@ WildSub:AddSlider({ Name = "Max Distance", Min = 100, Max = 12000, Default = 500
     Flag = "spa_dist", Callback = function(v) Config.espMaxDist = v end })
 
 WildSub:AddSection("Tiers")
-for _, tier in ipairs({ "Easy", "Hard", "Rare", "Boss", "Chase", "Divine", "Shroud" }) do
+for _, tier in ipairs({ "Easy", "Hard", "Rare", "Boss", "Chase", "Divine", "Shroud", "Mythic", "Secret", "Eternal", "Transcendent" }) do
     local key = tier
     WildSub:AddToggle({ Name = key, Flag = "spa_t_" .. string.lower(key), Default = Config.espTiers[key],
         Callback = function(v) Config.espTiers[key] = v end })
@@ -2291,7 +2303,7 @@ FarmSub:AddToggle({ Name = "Auto Punch", Flag = "spa_autopunch", Default = false
     Callback = function(v) Config.autoPunch = v end })
 
 FarmSub:AddSection("Tiers")
-for _, tier in ipairs({ "Easy", "Hard", "Rare", "Boss", "Chase", "Divine", "Shroud" }) do
+for _, tier in ipairs({ "Easy", "Hard", "Rare", "Boss", "Chase", "Divine", "Shroud", "Mythic", "Secret", "Eternal", "Transcendent" }) do
     local key = tier
     FarmSub:AddToggle({ Name = key, Flag = "spa_ft_" .. string.lower(key), Default = Config.farmTiers[key],
         Callback = function(v) Config.farmTiers[key] = v end })
@@ -2313,7 +2325,7 @@ ArmySub:AddSection("Automation")
 ArmySub:AddToggle({ Name = "Auto Sell Storage", Flag = "spa_sell", Default = false,
     Callback = function(v) Config.autoSell = v end })
 ArmySub:AddDropdown({ Name = "Sell Up To Tier",
-    Options = { "Easy", "Hard", "Rare", "Boss", "Chase", "Divine", "Shroud" }, Default = "Easy",
+    Options = { "Easy", "Hard", "Rare", "Boss", "Chase", "Divine", "Shroud", "Mythic", "Secret", "Eternal", "Transcendent" }, Default = "Easy",
     Flag = "spa_sellrank",
     Callback = function(v)
         Config.sellMaxRank = TIER_RANK[v] or 1
