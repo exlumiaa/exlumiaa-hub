@@ -1549,11 +1549,13 @@ local function plotSpot(name)
     return p and p:FindFirstChild(name)
 end
 
-local function zoneAnchor(zoneId)
+local function zoneAnchor(zoneId, allowedOnly)
     local w = Workspace:FindFirstChild("WildCreatures")
     if w then
         for _, m in ipairs(w:GetChildren()) do
-            if m:GetAttribute("Zone") == zoneId and m.PrimaryPart then
+            local info = creatureInfo(m)
+            if info and info.zone == zoneId and m.PrimaryPart
+                and (not allowedOnly or tierAllowed(info.tier, Config.farmTiers)) then
                 return m.PrimaryPart.Position + Vector3.new(0, 4, 0)
             end
         end
@@ -1760,7 +1762,7 @@ local function farmStep()
         end
         if now - farm.lastMove > 3 then
             farm.lastMove = now
-            h.CFrame = CFrame.new(zoneAnchor(desiredZone()))
+            h.CFrame = CFrame.new(zoneAnchor(desiredZone(), true))
             snapArmy(Config.armyReadyRadius)
         end
         task.wait(1)
