@@ -904,8 +904,9 @@ end
 local Config = {
     -- visuals
     espEnabled = false,
-    espTiers = { Easy = false, Hard = false, Rare = true, Boss = true, Chase = true, Divine = true, Shroud = true,
-        Mythic = true, Secret = true, Eternal = true, Transcendent = true },
+    espTiers = { Common = false, Uncommon = false, Rare = true, Epic = true, Legendary = true,
+        Mythic = true, Secret = true, Eternal = true, Divine = true, Transcendent = true,
+        Boss = true, Shroud = true },
     espMaxDist = 5000,
     espMaxCount = 40,
     espBox = true,
@@ -919,10 +920,12 @@ local Config = {
     -- farm
     farmEnabled = false,
     farmZone = "Auto",
-    farmTiers = { Easy = true, Hard = true, Rare = true, Boss = true, Chase = true, Divine = true, Shroud = true,
-        Mythic = false, Secret = false, Eternal = false, Transcendent = false },
+    farmTiers = { Common = true, Uncommon = true, Rare = true, Epic = true, Legendary = true,
+        Mythic = false, Secret = false, Eternal = false, Divine = false, Transcendent = false,
+        Boss = true, Shroud = true },
     farmDelay = 1,
     farmOffset = 9,
+    armyReadyRadius = 60,
     farmSummon = true,
     farmStopFull = true,
     farmRecover = 6,
@@ -933,6 +936,8 @@ local Config = {
     autoDrum = false,
     divineSniper = false,
     autoPunch = false,
+    autoPunchRange = 11,
+    autoPunchStep = true,
     -- army
     autoSell = false,
     sellMaxRank = 1,
@@ -955,7 +960,7 @@ local Config = {
 -- ================================================================
 -- GAME DATA
 -- ================================================================
-local CreatureData, Sizes, ArmyRules
+local CreatureData, Sizes, ArmyRules, GameConfig
 pcall(function()
     CreatureData = require(RS:WaitForChild("Shared"):WaitForChild("CreatureData"))
 end)
@@ -965,6 +970,9 @@ end)
 pcall(function()
     ArmyRules = require(RS:WaitForChild("Shared"):WaitForChild("ArmyRules"))
 end)
+pcall(function()
+    GameConfig = require(RS:WaitForChild("Shared"):WaitForChild("Config"))
+end)
 
 local Remotes = RS:WaitForChild("Remotes")
 local Punch = Remotes:WaitForChild("Punch")
@@ -973,32 +981,45 @@ local SoulChoice = Remotes:WaitForChild("SoulChoice")
 local ArmyAction = Remotes:WaitForChild("ArmyAction")
 local ArmyFull = Remotes:WaitForChild("ArmyFull")
 
-local TIER_RANK = { Easy = 1, Hard = 2, Rare = 3, Boss = 4, Chase = 5, Divine = 6, Shroud = 7,
-    Mythic = 8, Secret = 9, Eternal = 10, Transcendent = 11 }
+local TIER_RANK = {
+    Common = 1, Uncommon = 2, Rare = 3, Epic = 4, Legendary = 5,
+    Mythic = 6, Secret = 7, Eternal = 8, Divine = 9, Transcendent = 10,
+    Boss = 4, Shroud = 7,
+    -- internal base names, kept so tierOf()/zoneTier() can parse CreatureData
+    Easy = 1, Hard = 2, Chase = 5,
+}
 local TIER_COLOR = {
+    Common = Color3.fromRGB(190, 190, 190),
+    Uncommon = Color3.fromRGB(120, 210, 130),
+    Rare = Color3.fromRGB(90, 160, 255),
+    Epic = Color3.fromRGB(180, 100, 255),
+    Legendary = Color3.fromRGB(255, 170, 60),
     Easy = Color3.fromRGB(190, 190, 190),
     Hard = Color3.fromRGB(120, 210, 130),
-    Rare = Color3.fromRGB(90, 160, 255),
-    Boss = Color3.fromRGB(255, 170, 60),
     Chase = Color3.fromRGB(200, 120, 255),
-    Divine = Color3.fromRGB(255, 215, 0),
-    Shroud = Color3.fromRGB(170, 90, 255),
     Mythic = Color3.fromRGB(255, 105, 180),
     Secret = Color3.fromRGB(255, 80, 80),
     Eternal = Color3.fromRGB(80, 220, 220),
+    Divine = Color3.fromRGB(255, 215, 0),
     Transcendent = Color3.fromRGB(255, 255, 255),
+    Boss = Color3.fromRGB(255, 140, 60),
+    Shroud = Color3.fromRGB(170, 90, 255),
 }
+local TIER_LIST = { "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic",
+    "Secret", "Eternal", "Divine", "Transcendent", "Boss", "Shroud" }
 local SIZE_NAME = { "Tiny", "Small", "Medium", "Big", "Huge" }
 -- zone midpoints along Z (Config.Zones ZMin/ZMax); the map is a strip at X=0
 local ZONE_MID = {
     [1] = -192, [2] = -769, [3] = -1452, [4] = -2470,
     [5] = -3728, [6] = -5277, [7] = -7041, [8] = -9134,
     [9] = -11232, [10] = -13801, [11] = -17250, [12] = -21000,
+    [13] = -25200, [14] = -29700,
 }
 local ZONE_NAME = {
     [1] = "Meadow", [2] = "Canyon", [3] = "Peaks", [4] = "Hollow",
     [5] = "Ocean", [6] = "Volcano", [7] = "Jungle", [8] = "Isles",
     [9] = "Sanctum", [10] = "Godfall", [11] = "Void", [12] = "Beyond",
+    [13] = "Forge", [14] = "Discard",
 }
 local CAMP_POS = Vector3.new(3000, 40, 150)
 
@@ -1044,12 +1065,26 @@ local function creatureInfo(m)
     if not part then return nil end
     local kind = m:GetAttribute("Kind")
     if not kind then return nil end
-    local tier = canonTier(m:GetAttribute("Tier")) or tierOf(kind)
+    local baseTier = canonTier(m:GetAttribute("Tier")) or tierOf(kind)
+    local zone = m:GetAttribute("Zone")
+    local tier = baseTier
+    -- The game stores the base tier on the model but shows the zone's ladder
+    -- rarity. From Zone 11 onward Easy becomes Mythic and Divine becomes
+    -- Transcendent, so farming "Transcendent" must map before filtering.
+    local zoneN = tonumber(tostring(zone or ""):match("%d+"))
+    if zoneN and GameConfig and GameConfig.RarityLadder then
+        local ladder = GameConfig.RarityLadder[zoneN]
+        local mapped = ladder and ladder[baseTier]
+        if mapped then tier = canonTier(mapped) or baseTier end
+    end
+    local rank = TIER_RANK[tier] or 1
     return {
         kind = kind,
         tier = tier,
+        baseTier = baseTier,
+        rank = rank,
         display = m:GetAttribute("DisplayName") or m.Name,
-        zone = m:GetAttribute("Zone"),
+        zone = zone,
         hp = tonumber(m:GetAttribute("HP")) or 1,
         maxHp = math.max(1, tonumber(m:GetAttribute("MaxHP")) or 1),
         size = tonumber(m:GetAttribute("Size")) or 3,
@@ -1060,7 +1095,8 @@ end
 
 local function unlockedZones()
     local out = { "Zone1" }
-    for i = 2, 12 do
+    local maxZones = (GameConfig and GameConfig.Zones and #GameConfig.Zones) or 14
+    for i = 2, maxZones do
         if LP:GetAttribute("Zone" .. i .. "Unlocked") then out[#out + 1] = "Zone" .. i end
     end
     return out
@@ -1080,6 +1116,17 @@ local function currentZoneId()
     local z = LP:GetAttribute("Zone")
     if type(z) == "string" and z:match("^Zone%d+$") then return z end
     return nil
+end
+
+local function zoneTier(kind, zone)
+    local base = tierOf(kind)
+    local zn = tonumber(tostring(zone or ""):match("%d+"))
+    if zn and GameConfig and GameConfig.RarityLadder then
+        local ladder = GameConfig.RarityLadder[zn]
+        local mapped = ladder and ladder[base]
+        if mapped then return canonTier(mapped) or base end
+    end
+    return base
 end
 
 -- ================================================================
@@ -1149,6 +1196,17 @@ local alertCount = 0
 
 local function tierAllowed(tier, set)
     return set[tier] == true
+end
+
+-- If several tiers are enabled, a z13 tier must beat a lower tier even when the
+-- lower-tier pet is closer; otherwise a nearby Mythic always wins over the
+-- Transcendent the user is farming.
+local function preferTarget(rank, dist, bestRank, bestDist)
+    if not bestDist then return true end
+    if rank >= 6 or bestRank >= 6 then
+        if rank ~= bestRank then return rank > bestRank end
+    end
+    return dist < bestDist
 end
 
 local function collectWild()
@@ -1238,11 +1296,11 @@ local function updateWildEsp()
 
     for i = n + 1, #espPool do hideEsp(espPool[i]) end
 
-    -- new Divine / Chase sighting
+    -- new Divine / Transcendent sighting
     if Config.espAlert then
         for _, item in ipairs(list) do
             local info = item.info
-            if (info.tier == "Divine" or info.tier == "Chase") and info.gid and not seenGids[info.gid] then
+            if (info.tier == "Divine" or info.tier == "Eternal" or info.tier == "Transcendent") and info.gid and not seenGids[info.gid] then
                 seenGids[info.gid] = now
                 alertCount += 1
                 if notify then
@@ -1312,7 +1370,7 @@ Soul.OnClientEvent:Connect(function(action, id, data)
             kind = data.kind,
             size = data.size,
             pos = data.pos,
-            tier = tierOf(data.kind),
+            tier = zoneTier(data.kind, data.zone or currentZoneId()),
             at = os.clock(),
         }
     elseif action == "remove" then
@@ -1389,7 +1447,7 @@ local function sellPass(force)
             local ok, k, s = pcall(Sizes.parse, entry)
             if ok and k then kind, size = k, tonumber(s) or 3 end
         end
-        local tier = tierOf(kind)
+        local tier = zoneTier(kind, currentZoneId())
         local rank = TIER_RANK[tier] or 1
         if rank <= Config.sellMaxRank and size <= Config.sellMaxSize then
             pcall(function() ArmyAction:InvokeServer("sell", i, entry) end)
@@ -1454,7 +1512,8 @@ end
 
 local function creaturePower(info)
     if not ArmyRules then return 0 end
-    local ok, p = pcall(ArmyRules.power, info.kind, info.size)
+    -- ArmyRules.power takes the storage entry string ("Kind|Size"), not two args
+    local ok, p = pcall(ArmyRules.power, tostring(info.kind) .. "|" .. tostring(info.size))
     if ok and type(p) == "number" then return p end
     return 0
 end
@@ -1518,7 +1577,7 @@ local function pickTarget(myPos)
     end
     farm.powerSkipped = 0
 
-    local best, bestDist
+    local best, bestDist, bestRank
     for _, m in ipairs(w:GetChildren()) do
         local info = creatureInfo(m)
         if info and info.hp > 0 and tierAllowed(info.tier, Config.farmTiers)
@@ -1534,7 +1593,10 @@ local function pickTarget(myPos)
             end
             if zoneOk and affordable then
                 local dist = (m.PrimaryPart.Position - myPos).Magnitude
-                if not bestDist or dist < bestDist then best, bestDist = m, dist end
+                local rank = info.rank or TIER_RANK[info.tier] or 1
+                if preferTarget(rank, dist, bestRank, bestDist) then
+                    best, bestDist, bestRank = m, dist, rank
+                end
             end
         end
     end
@@ -1647,7 +1709,9 @@ local function standOff(part, dist, fixedY)
         local d = h.Position.Y - below.Position.Y
         if d > 1 and d < 8 then stand = d end
     end
-    local hit = Workspace:Raycast(Vector3.new(x, part.Position.Y + 300, z), Vector3.new(0, -1000, 0), params)
+    -- Start just above the creature, not 300 studs up: in Zone 7 a high ray
+    -- hits the tree canopy and parks the player on top of the tree.
+    local hit = Workspace:Raycast(Vector3.new(x, part.Position.Y + 8, z), Vector3.new(0, -1000, 0), params)
     h.CFrame = CFrame.new(Vector3.new(x, hit and (hit.Position.Y + stand) or (fixedY or (part.Position.Y + 2)), z))
 end
 
@@ -1697,7 +1761,7 @@ local function farmStep()
         if now - farm.lastMove > 3 then
             farm.lastMove = now
             h.CFrame = CFrame.new(zoneAnchor(desiredZone()))
-            snapArmy(22)
+            snapArmy(Config.armyReadyRadius)
         end
         task.wait(1)
         return
@@ -1711,10 +1775,10 @@ local function farmStep()
     end
 
     standOff(part, Config.farmOffset, farm.standY)
-    snapArmy(22)
+    snapArmy(Config.armyReadyRadius)
     local t0 = os.clock()
     while Config.farmEnabled and not stale() and os.clock() - t0 < 15
-        and not armyReady(h.Position, 22) do
+        and not armyReady(h.Position, Config.armyReadyRadius) do
         task.wait(0.15)
         local hu = hum()
         if not hu or hu.Health <= 0 then break end
@@ -1722,7 +1786,7 @@ local function farmStep()
     end
 
     if not Config.farmEnabled or stale() or not part.Parent then return end
-    if not armyReady(h.Position, 22) then return end
+    if not armyReady(h.Position, Config.armyReadyRadius) then return end
     Punch:FireServer(target)
     farm.lastMove = os.clock()
 
@@ -1759,14 +1823,17 @@ end)
 local function nearestPunchTarget(pos, range)
     local w = Workspace:FindFirstChild("WildCreatures")
     if not w then return nil end
-    local best, bestDist
+    local best, bestDist, bestRank
     for _, m in ipairs(w:GetChildren()) do
         local info = creatureInfo(m)
         if info and info.hp > 0 and m.PrimaryPart
             and tierAllowed(info.tier, Config.farmTiers)
             and not (Config.skipBeatenBoss and info.tier == "Boss" and bossBlocked(info.kind)) then
             local d = (m.PrimaryPart.Position - pos).Magnitude
-            if d <= range and (not bestDist or d < bestDist) then best, bestDist = m, d end
+            local rank = info.rank or TIER_RANK[info.tier] or 1
+            if d <= range and preferTarget(rank, d, bestRank, bestDist) then
+                best, bestDist, bestRank = m, d, rank
+            end
         end
     end
     return best
@@ -1778,9 +1845,19 @@ task.spawn(function()
         if Config.autoPunch and not Config.divineSniper then
             local h, humanoid = hrp(), hum()
             if h and humanoid and humanoid.Health > 0 and os.clock() >= nextPunch then
-                local target = nearestPunchTarget(h.Position, 11)
+                local range = Config.autoPunchRange or 11
+                if Config.farmEnabled then range = math.min(range, 10.5) end
+                local target = nearestPunchTarget(h.Position, range)
                 if target then
-                    Punch:FireServer(target)
+                    local part = target.PrimaryPart
+                    if part and Config.autoPunchStep and not Config.farmEnabled
+                        and (part.Position - h.Position).Magnitude > 10.5 then
+                        standOff(part, 9, nil)
+                        task.wait(0.12)
+                    end
+                    if part and part.Parent then
+                        Punch:FireServer(target)
+                    end
                     nextPunch = os.clock() + 1
                 end
             end
@@ -1835,7 +1912,7 @@ local function findDivine()
     local best, bestDist
     for _, m in ipairs(w:GetChildren()) do
         local info = creatureInfo(m)
-        if info and info.tier == "Divine" and info.hp > 0 then
+        if info and (info.tier == "Divine" or info.tier == "Eternal" or info.tier == "Transcendent") and info.hp > 0 then
             if not zoneUnlocked(info.zone) then
                 if os.clock() - sniper.warnAt > 30 then
                     sniper.warnAt = os.clock()
@@ -1910,14 +1987,15 @@ task.spawn(function()
                         standOff(part, Config.farmOffset, sniper.standY)
                         local t0 = os.clock()
                         while Config.divineSniper and not stale() and os.clock() - t0 < 3
-                            and not armyNear(h.Position, 22) do
+                            and not armyNear(h.Position, Config.armyReadyRadius) do
                             task.wait(0.15)
                             local hu = hum()
                             if not hu or hu.Health <= 0 then break end
                             if part.Parent then standOff(part, Config.farmOffset, sniper.standY) end
                         end
                         local hu = hum()
-                        if Config.divineSniper and not stale() and part.Parent and hu and hu.Health > 0 then
+                        if Config.divineSniper and not stale() and part.Parent and hu and hu.Health > 0
+                            and armyNear(h.Position, Config.armyReadyRadius) then
                             Punch:FireServer(sniper.target)
                             local waitUntil = os.clock() + math.max(1, Config.farmDelay)
                             while Config.divineSniper and not stale() and os.clock() < waitUntil do
@@ -1984,7 +2062,9 @@ local function stepFly(dt)
     pos = Vector3.new(pos.X, math.min(pos.Y, Config.flyMaxHeight), pos.Z)
     flyAP.Position = pos
     local look = camera.CFrame.LookVector
-    flyAO.CFrame = CFrame.lookAt(Vector3.zero, Vector3.new(look.X, 0, look.Z))
+    local flat = Vector3.new(look.X, 0, look.Z)
+    if flat.Magnitude < 0.01 then flat = Vector3.new(0, 0, -1) end
+    flyAO.CFrame = CFrame.lookAt(Vector3.zero, flat)
 end
 
 local noclipSaved = {}
@@ -2245,13 +2325,13 @@ WildSub:AddToggle({ Name = "Tracer", Flag = "spa_tracer", Default = false,
     Callback = function(v) Config.espTracer = v end })
 WildSub:AddToggle({ Name = "Follower ESP", Flag = "spa_follow", Default = false,
     Callback = function(v) Config.espFollower = v end })
-WildSub:AddToggle({ Name = "Divine / Chase Alert", Flag = "spa_alert", Default = true,
+WildSub:AddToggle({ Name = "Divine / Eternal / Transcendent Alert", Flag = "spa_alert", Default = true,
     Callback = function(v) Config.espAlert = v end })
 WildSub:AddSlider({ Name = "Max Distance", Min = 100, Max = 12000, Default = 5000, Suffix = " studs",
     Flag = "spa_dist", Callback = function(v) Config.espMaxDist = v end })
 
 WildSub:AddSection("ESP Tiers (visual only)")
-for _, tier in ipairs({ "Easy", "Hard", "Rare", "Boss", "Chase", "Divine", "Shroud", "Mythic", "Secret", "Eternal", "Transcendent" }) do
+for _, tier in ipairs(TIER_LIST) do
     local key = tier
     WildSub:AddToggle({ Name = key, Flag = "spa_t_" .. string.lower(key), Default = Config.espTiers[key],
         Callback = function(v) Config.espTiers[key] = v end })
@@ -2287,6 +2367,8 @@ FarmSub:AddSlider({ Name = "Punch Delay", Min = 1, Max = 3, Default = 1, Suffix 
     Flag = "spa_delay", Callback = function(v) Config.farmDelay = v end })
 offsetSlider = FarmSub:AddSlider({ Name = "Stand Off Distance", Min = 2, Max = 10, Default = 9, Suffix = " studs",
     Flag = "spa_offset", Callback = function(v) Config.farmOffset = v end })
+FarmSub:AddSlider({ Name = "Army Ready Radius", Min = 20, Max = 120, Default = 60, Suffix = " studs",
+    Flag = "spa_readyradius", Callback = function(v) Config.armyReadyRadius = v end })
 FarmSub:AddToggle({ Name = "Auto Summon Souls", Flag = "spa_summon", Default = true,
     Callback = function(v) Config.farmSummon = v end })
 FarmSub:AddToggle({ Name = "Stop When Army Full", Flag = "spa_full", Default = true,
@@ -2303,16 +2385,20 @@ FarmSub:AddSlider({ Name = "Power Budget", Min = 10, Max = 200, Default = 50, Su
 FarmSub:AddSection("Combat")
 FarmSub:AddToggle({ Name = "Auto Punch", Flag = "spa_autopunch", Default = false,
     Callback = function(v) Config.autoPunch = v end })
+FarmSub:AddSlider({ Name = "Auto Punch Range", Min = 6, Max = 30, Default = 11, Suffix = " studs",
+    Flag = "spa_punchrange", Callback = function(v) Config.autoPunchRange = v end })
+FarmSub:AddToggle({ Name = "Step Into Range", Default = true, Flag = "spa_punchstep",
+    Callback = function(v) Config.autoPunchStep = v end })
 
 FarmSub:AddSection("Farm Tiers (targets)")
-for _, tier in ipairs({ "Easy", "Hard", "Rare", "Boss", "Chase", "Divine", "Shroud", "Mythic", "Secret", "Eternal", "Transcendent" }) do
+for _, tier in ipairs(TIER_LIST) do
     local key = tier
     FarmSub:AddToggle({ Name = key, Flag = "spa_ft_" .. string.lower(key), Default = Config.farmTiers[key],
         Callback = function(v) Config.farmTiers[key] = v end })
 end
 
 FarmSub:AddSection("Divine Sniper")
-sniperToggle = FarmSub:AddToggle({ Name = "Stay Home + Snipe Divine", Flag = "spa_sniper", Default = false,
+sniperToggle = FarmSub:AddToggle({ Name = "Stay Home + Snipe Divine/Eternal", Flag = "spa_sniper", Default = false,
     Callback = function(v)
         Config.divineSniper = v
         if v then
@@ -2327,7 +2413,7 @@ ArmySub:AddSection("Automation")
 ArmySub:AddToggle({ Name = "Auto Sell Storage", Flag = "spa_sell", Default = false,
     Callback = function(v) Config.autoSell = v end })
 ArmySub:AddDropdown({ Name = "Sell Up To Tier",
-    Options = { "Easy", "Hard", "Rare", "Boss", "Chase", "Divine", "Shroud", "Mythic", "Secret", "Eternal", "Transcendent" }, Default = "Easy",
+    Options = TIER_LIST, Default = "Common",
     Flag = "spa_sellrank",
     Callback = function(v)
         Config.sellMaxRank = TIER_RANK[v] or 1
@@ -2452,11 +2538,11 @@ TpSub:AddButton({ Name = "Teleport to Nearest Target", Primary = true,
         teleportNear(list[1].m.PrimaryPart)
         notify("Teleport", list[1].info.display, "success")
     end })
-TpSub:AddButton({ Name = "Teleport to Nearest Divine / Chase",
+TpSub:AddButton({ Name = "Teleport to Nearest Divine / Eternal / Transcendent",
     Callback = function()
         local list = collectWild()
         for _, item in ipairs(list) do
-            if item.info.tier == "Divine" or item.info.tier == "Chase" then
+            if item.info.tier == "Divine" or item.info.tier == "Eternal" or item.info.tier == "Transcendent" then
                 teleportNear(item.m.PrimaryPart)
                 notify("Teleport", item.info.display, "success")
                 return
@@ -2496,6 +2582,11 @@ SafeSub:AddButton({ Name = "Panic - Disable All", Primary = true,
         Config.autoPunch = false
         Config.autoDrum = false
         Config.autoSell = false
+        Config.armyBuySlot = false
+        Config.divineSniper = false
+        if farmToggle then pcall(function() farmToggle:Set(false) end) end
+        if drumToggle then pcall(function() drumToggle:Set(false) end) end
+        if sniperToggle then pcall(function() sniperToggle:Set(false) end) end
         Config.speedEnabled = false
         Config.jumpEnabled = false
         Config.infJump = false
