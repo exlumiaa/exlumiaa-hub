@@ -938,6 +938,11 @@ local Config = {
     autoPunch = false,
     autoPunchRange = 11,
     autoPunchStep = true,
+    -- winter world boss
+    autoBoss = false,
+    bossLead = 20,
+    bossPunchDelay = 1,
+    bothWinterSwitch = 60,
     -- army
     autoSell = false,
     sellMaxRank = 1,
@@ -960,7 +965,7 @@ local Config = {
 -- ================================================================
 -- GAME DATA
 -- ================================================================
-local CreatureData, Sizes, ArmyRules, GameConfig
+local CreatureData, Sizes, ArmyRules, GameConfig, WinterBossRules
 pcall(function()
     CreatureData = require(RS:WaitForChild("Shared"):WaitForChild("CreatureData"))
 end)
@@ -972,6 +977,9 @@ pcall(function()
 end)
 pcall(function()
     GameConfig = require(RS:WaitForChild("Shared"):WaitForChild("Config"))
+end)
+pcall(function()
+    WinterBossRules = require(RS:WaitForChild("Shared"):WaitForChild("WinterBossRules"))
 end)
 
 local Remotes = RS:WaitForChild("Remotes")
@@ -1023,6 +1031,54 @@ local ZONE_NAME = {
 }
 local CAMP_POS = Vector3.new(3000, 40, 150)
 
+-- Winter event maps (Wonderland / Frozen North). A winter creature's Zone
+-- attribute is its section Id (WinterCandy, ...), not the map Id.
+local WINTER_NAME = { WinterA = "Wonderland", WinterB = "Frozen North" }
+local WINTER_IDS = { "WinterA", "WinterB" }
+local WINTER_SECTION_MAP = {}
+for mapId, m in pairs((GameConfig and GameConfig.WinterMaps) or {}) do
+    if WINTER_NAME[mapId] then
+        for i, s in ipairs(m.Sections or {}) do
+            if s.Id then
+                WINTER_SECTION_MAP[s.Id] = {
+                    map = mapId,
+                    section = i,
+                    z0 = tonumber(s[1]) or 5000,
+                    z1 = tonumber(s[2]) or 9800,
+                    name = tostring(s[3] or ""),
+                }
+            end
+        end
+    end
+end
+
+local function winterActive()
+    return RS:GetAttribute("Event_Winter") == true
+end
+
+local function winterMapOf(zoneId)
+    local w = WINTER_SECTION_MAP[zoneId]
+    if w then return w.map end
+    if WINTER_NAME[zoneId] then return zoneId end
+    return nil
+end
+
+local function winterZoneOptions()
+    local out = {}
+    if not winterActive() then return out end
+    for _, id in ipairs(WINTER_IDS) do
+        out[#out + 1] = id .. " (" .. WINTER_NAME[id] .. ")"
+    end
+    return out
+end
+
+local function zoneIdFromOption(v)
+    local s = tostring(v or "")
+    if WINTER_NAME[s] then return s end
+    local w = s:match("^(Winter[AB]) %(")
+    return w or s
+end
+
 -- ================================================================
 -- HELPERS
 -- ================================================================
@@ -1066,16 +1122,24 @@ local function creatureInfo(m)
     local kind = m:GetAttribute("Kind")
     if not kind then return nil end
     local baseTier = canonTier(m:GetAttribute("Tier")) or tierOf(kind)
-    local zone = m:GetAttribute("Zone")
+    local rawZone = m:GetAttribute("Zone")
+    local winterMap = winterMapOf(rawZone)
     local tier = baseTier
-    -- The game stores the base tier on the model but shows the zone's ladder
-    -- rarity. From Zone 11 onward Easy becomes Mythic and Divine becomes
-    -- Transcendent, so farming "Transcendent" must map before filtering.
-    local zoneN = tonumber(tostring(zone or ""):match("%d+"))
-    if zoneN and GameConfig and GameConfig.RarityLadder then
-        local ladder = GameConfig.RarityLadder[zoneN]
-        local mapped = ladder and ladder[baseTier]
-        if mapped then tier = canonTier(mapped) or baseTier end
+    if winterMap then
+        -- winter models carry the base Tier attribute; the rarity shown in
+        -- game comes from CreatureData.Rarity (Easy -> Rare, etc.)
+        local cd = CreatureData and CreatureData[kind]
+        tier = canonTier(cd and cd.Rarity) or baseTier
+    else
+        -- The game stores the base tier on the model but shows the zone's ladder
+        -- rarity. From Zone 11 onward Easy becomes Mythic and Divine becomes
+        -- Transcendent, so farming "Transcendent" must map before filtering.
+        local zoneN = tonumber(tostring(rawZone or ""):match("%d+"))
+        if zoneN and GameConfig and GameConfig.RarityLadder then
+            local ladder = GameConfig.RarityLadder[zoneN]
+            local mapped = ladder and ladder[baseTier]
+            if mapped then tier = canonTier(mapped) or baseTier end
+        end
     end
     local rank = TIER_RANK[tier] or 1
     return {
@@ -1084,7 +1148,8 @@ local function creatureInfo(m)
         baseTier = baseTier,
         rank = rank,
         display = m:GetAttribute("DisplayName") or m.Name,
-        zone = zone,
+        zone = winterMap or rawZone,
+        section = winterMap and rawZone or nil,
         hp = tonumber(m:GetAttribute("HP")) or 1,
         maxHp = math.max(1, tonumber(m:GetAttribute("MaxHP")) or 1),
         size = tonumber(m:GetAttribute("Size")) or 3,
@@ -1102,9 +1167,17 @@ local function unlockedZones()
     return out
 end
 
+local function travelZoneOptions()
+    local out = {}
+    for _, z in ipairs(unlockedZones()) do out[#out + 1] = z end
+    for _, z in ipairs(winterZoneOptions()) do out[#out + 1] = z end
+    return out
+end
+
 local function farmZoneOptions()
     local out = { "Auto", "Current" }
-    for _, z in ipairs(unlockedZones()) do out[#out + 1] = z end
+    if winterActive() then out[#out + 1] = "Both Winter Zones" end
+    for _, z in ipairs(travelZoneOptions()) do out[#out + 1] = z end
     return out
 end
 
@@ -1114,11 +1187,15 @@ end
 
 local function currentZoneId()
     local z = LP:GetAttribute("Zone")
-    if type(z) == "string" and z:match("^Zone%d+$") then return z end
+    if type(z) == "string" and (z:match("^Zone%d+$") or WINTER_NAME[z]) then return z end
     return nil
 end
 
 local function zoneTier(kind, zone)
+    local d = CreatureData and CreatureData[kind]
+    if d and d.Event == "Winter" and d.Rarity then
+        return canonTier(d.Rarity) or tierOf(kind)
+    end
     local base = tierOf(kind)
     local zn = tonumber(tostring(zone or ""):match("%d+"))
     if zn and GameConfig and GameConfig.RarityLadder then
@@ -1379,7 +1456,7 @@ Soul.OnClientEvent:Connect(function(action, id, data)
 end)
 
 local armyFullAt = 0
-local farmToggle, farmZoneDropdown, drumToggle, sniperToggle, offsetSlider
+local farmToggle, farmZoneDropdown, drumToggle, sniperToggle, offsetSlider, bossToggle
 
 -- ================================================================
 -- BOSS ROUND BLOCK
@@ -1518,12 +1595,32 @@ local function creaturePower(info)
     return 0
 end
 
+-- "Both Winter Zones" alternates maps: stay while the current map still has a
+-- target matching the farm tiers, then hop over when it runs dry.
+local bothWinter = { zone = nil, idleSince = 0, switchedAt = 0 }
+local BOTH_WINTER_IDLE = 20
+
+local function otherWinterZone(zoneId)
+    return zoneId == "WinterA" and "WinterB" or "WinterA"
+end
+
+local function bothWinterZone()
+    local cur = currentZoneId()
+    if not bothWinter.zone or not WINTER_NAME[bothWinter.zone] then
+        bothWinter.zone = (cur and WINTER_NAME[cur]) and cur or "WinterA"
+    end
+    return bothWinter.zone
+end
+
 local function desiredZone()
     local sel = Config.farmZone
+    if sel == "Both Winter Zones" and winterActive() then
+        return bothWinterZone()
+    end
     if sel == "Current" then
         return currentZoneId() or "Zone1"
     end
-    if sel and sel ~= "Auto" then return sel end
+    if sel and sel ~= "Auto" and sel ~= "Both Winter Zones" then return zoneIdFromOption(sel) end
     local z = currentZoneId()
     if z then return z end
     local zones = unlockedZones()
@@ -1559,6 +1656,37 @@ local function zoneAnchor(zoneId, allowedOnly)
                 return m.PrimaryPart.Position + Vector3.new(0, 4, 0)
             end
         end
+    end
+    if WINTER_NAME[zoneId] then
+        local wm = GameConfig and GameConfig.WinterMaps and GameConfig.WinterMaps[zoneId]
+        local cx = tonumber(wm and wm.CX) or (zoneId == "WinterB" and 6000 or 0)
+        local z0 = tonumber(wm and wm.Z0) or 5000
+        if allowedOnly and wm then
+            -- land in the section holding the best allowed tier (Divine sits in
+            -- section 3, not section 1)
+            local bestZ, bestRank
+            for _, s in ipairs(wm.Sections or {}) do
+                local s0, s1 = tonumber(s[1]), tonumber(s[2])
+                if s.Id and s0 and s1 then
+                    local rank = 0
+                    for _, kinds in pairs(s.Pools or {}) do
+                        for _, kind in ipairs(kinds) do
+                            local cd = CreatureData and CreatureData[kind]
+                            local tier = canonTier(cd and cd.Rarity)
+                            if tier and tierAllowed(tier, Config.farmTiers) then
+                                rank = math.max(rank, TIER_RANK[tier] or 0)
+                            end
+                        end
+                    end
+                    if rank > (bestRank or 0) then
+                        bestRank = rank
+                        bestZ = (s0 + s1) * 0.5
+                    end
+                end
+            end
+            if bestZ then return Vector3.new(cx, 30, bestZ) end
+        end
+        return Vector3.new(cx, 30, z0 + 700)
     end
     local n = zoneNumber(zoneId)
     return Vector3.new(0, 80, ZONE_MID[n] or -192)
@@ -1717,6 +1845,60 @@ local function standOff(part, dist, fixedY)
     h.CFrame = CFrame.new(Vector3.new(x, hit and (hit.Position.Y + stand) or (fixedY or (part.Position.Y + 2)), z))
 end
 
+-- ================================================================
+-- WINTER WORLD BOSS
+-- ================================================================
+local boss = { seenEnds = nil, resolved = nil, notifyKey = nil, standPart = nil, standY = nil, nextPunch = 0 }
+
+local function bossFightTime()
+    local ev = GameConfig and GameConfig.Events and GameConfig.Events.Winter
+    return tonumber(ev and ev.Boss and ev.Boss.FightTime) or 360
+end
+
+local function activeBoss()
+    if not winterActive() or not WinterBossRules then return nil end
+    local idx = tonumber(RS:GetAttribute("WinterBoss"))
+    local endsAt = tonumber(RS:GetAttribute("WinterBossEnds")) or 0
+    if not idx or idx <= 0 or endsAt <= 0 then return nil end
+    local now = workspace:GetServerTimeNow()
+    if now > endsAt or boss.resolved == endsAt then return nil end
+    local def = WinterBossRules.B.List[idx]
+    if not def then return nil end
+    return idx, def, endsAt, endsAt - bossFightTime()
+end
+
+local function nextWinterBoss(now)
+    if not winterActive() or not WinterBossRules then return nil end
+    local best
+    for _, mapId in ipairs(WINTER_IDS) do
+        local ok, idx, at = pcall(WinterBossRules.nextBoss, now, mapId)
+        idx, at = tonumber(idx), tonumber(at)
+        if ok and idx and at and at > now and (not best or at < best.at) then
+            local def = WinterBossRules.B.List[idx]
+            if def then best = { idx = idx, at = at, map = mapId, def = def } end
+        end
+    end
+    return best
+end
+
+local function bossFocus()
+    if not Config.autoBoss or not winterActive() or not WinterBossRules then return nil end
+    local idx, def, endsAt, spawnAt = activeBoss()
+    if idx then
+        return { active = true, idx = idx, def = def, map = def.Map, endsAt = endsAt, spawnAt = spawnAt }
+    end
+    local now = workspace:GetServerTimeNow()
+    local nb = nextWinterBoss(now)
+    if nb and (nb.at - now) <= (Config.bossLead or 20) then
+        return { active = false, idx = nb.idx, def = nb.def, map = nb.map, startsAt = nb.at }
+    end
+    return nil
+end
+
+local function bossConflict()
+    return Config.autoBoss and bossFocus() ~= nil
+end
+
 local function farmStep()
     local h = hrp()
     local humanoid = hum()
@@ -1748,12 +1930,58 @@ local function farmStep()
         task.wait(0.3)
         return
     end
+    if bossConflict() then
+        task.wait(0.3)
+        return
+    end
     if summonPending(h.Position) then return end
 
+    if Config.farmZone == "Both Winter Zones" and winterActive() then
+        if bothWinter.switchedAt == 0 then bothWinter.switchedAt = now end
+        local hold = tonumber(Config.bothWinterSwitch) or 60
+        if now - bothWinter.switchedAt >= hold then
+            local nextZone = otherWinterZone(bothWinterZone())
+            bothWinter.zone = nextZone
+            bothWinter.switchedAt = now
+            bothWinter.idleSince = 0
+            farm.standPart, farm.standY = nil, nil
+            farm.lastMove = now
+            h.CFrame = CFrame.new(zoneAnchor(nextZone, true))
+            snapArmy(Config.armyReadyRadius)
+            if notify then
+                notify("Farm", "Switching to " .. nextZone .. " (" .. WINTER_NAME[nextZone] .. ")", "info")
+            end
+            task.wait(0.5)
+            return
+        end
+    else
+        bothWinter.switchedAt = 0
+    end
+
     local target = pickTarget(h.Position)
+    if target then bothWinter.idleSince = 0 end
     if not target then
         farm.standPart, farm.standY = nil, nil
         local now = os.clock()
+        if Config.farmZone == "Both Winter Zones" and winterActive() then
+            if bothWinter.idleSince == 0 then bothWinter.idleSince = now end
+            if now - bothWinter.idleSince >= BOTH_WINTER_IDLE then
+                local nextZone = otherWinterZone(bothWinterZone())
+                bothWinter.zone = nextZone
+                bothWinter.idleSince = 0
+                bothWinter.switchedAt = now
+                farm.lastMove = now
+                h.CFrame = CFrame.new(zoneAnchor(nextZone, true))
+                snapArmy(Config.armyReadyRadius)
+                if notify then
+                    notify("Farm", "Switching to " .. nextZone .. " (" .. WINTER_NAME[nextZone] .. ")", "info")
+                end
+                task.wait(0.5)
+                return
+            end
+        else
+            bothWinter.idleSince = 0
+        end
         if farm.powerSkipped > 0 and now - (farm.lastPowerNote or 0) > 30 then
             farm.lastPowerNote = now
             if notify then
@@ -1780,14 +2008,14 @@ local function farmStep()
     snapArmy(Config.armyReadyRadius)
     local t0 = os.clock()
     while Config.farmEnabled and not stale() and os.clock() - t0 < 15
-        and not armyReady(h.Position, Config.armyReadyRadius) do
+        and not bossConflict() and not armyReady(h.Position, Config.armyReadyRadius) do
         task.wait(0.15)
         local hu = hum()
         if not hu or hu.Health <= 0 then break end
         if part.Parent then standOff(part, Config.farmOffset, farm.standY) end
     end
 
-    if not Config.farmEnabled or stale() or not part.Parent then return end
+    if not Config.farmEnabled or stale() or not part.Parent or bossConflict() then return end
     if not armyReady(h.Position, Config.armyReadyRadius) then return end
     Punch:FireServer(target)
     farm.lastMove = os.clock()
@@ -1802,7 +2030,7 @@ local function farmStep()
     end
 
     local waitUntil = os.clock() + Config.farmDelay
-    while Config.farmEnabled and not stale() and os.clock() < waitUntil do
+    while Config.farmEnabled and not stale() and os.clock() < waitUntil and not bossConflict() do
         task.wait(0.12)
         local hu = hum()
         if not hu or hu.Health <= 0 then break end
@@ -1871,10 +2099,154 @@ task.spawn(function()
     end
 end)
 
+-- world boss: travel to the arena before spawn, fight with the army,
+-- hand control back to the farm once the boss is gone
+local function findBossModel(def)
+    if not def then return nil end
+    local w = Workspace:FindFirstChild("WildCreatures")
+    if w then
+        for _, m in ipairs(w:GetChildren()) do
+            if m:IsA("Model") and m.PrimaryPart then
+                local kind = m:GetAttribute("Kind")
+                if kind == def.Kind or m.Name == def.Kind
+                    or string.find(m.Name, def.Kind, 1, true)
+                    or m:GetAttribute("WinterBoss") ~= nil then
+                    return m
+                end
+            end
+        end
+    end
+    local direct = Workspace:FindFirstChild(def.Kind)
+    if direct and direct:IsA("Model") and direct.PrimaryPart then return direct end
+    return nil
+end
+
+local function bossStep()
+    local focus = bossFocus()
+    if not focus then
+        boss.notifyKey, boss.standPart, boss.standY, boss.nextPunch = nil, nil, nil, 0
+        return
+    end
+    local h, humanoid = hrp(), hum()
+    if not h or not humanoid or humanoid.Health <= 0 then
+        task.wait(0.4)
+        return
+    end
+    local now = workspace:GetServerTimeNow()
+    local def = focus.def
+    local arena = WinterBossRules.B.Arena and WinterBossRules.B.Arena[focus.map]
+    local model = findBossModel(def)
+
+    if not model then
+        local inArena = true
+        if arena then
+            local spot = Vector3.new(arena.X, arena.Y + 12, arena.Z - 60)
+            inArena = (h.Position - spot).Magnitude <= 80
+            if not inArena then
+                h.CFrame = CFrame.new(spot)
+                snapArmy(Config.armyReadyRadius)
+                boss.arrivedEnds, boss.arrivedAt, boss.missingAt = nil, nil, nil
+            end
+        end
+        if focus.active and inArena then
+            -- WildCreatures only loads near the player; once we are in the
+            -- arena, give the boss time to appear before assuming it is gone
+            if boss.arrivedEnds ~= focus.endsAt then
+                boss.arrivedEnds, boss.arrivedAt = focus.endsAt, os.clock()
+            end
+            if boss.seenEnds == focus.endsAt then
+                -- it was here and vanished while we stayed in the arena
+                boss.missingAt = boss.missingAt or os.clock()
+                if os.clock() - boss.missingAt > 5 then
+                    boss.resolved = focus.endsAt
+                    boss.standPart, boss.standY, boss.nextPunch = nil, nil, 0
+                    return
+                end
+            elseif os.clock() - boss.arrivedAt > math.max(15, ((focus.spawnAt or now) - now) + 15) then
+                boss.resolved = focus.endsAt
+                boss.standPart, boss.standY, boss.nextPunch = nil, nil, 0
+                return
+            end
+        else
+            boss.missingAt = nil
+        end
+        local key = tostring(focus.idx) .. ":" .. tostring(math.floor((focus.startsAt or now) / 60))
+        if boss.notifyKey ~= key then
+            boss.notifyKey = key
+            local waitTxt = focus.startsAt and (tostring(math.max(0, math.floor(focus.startsAt - now))) .. "s") or "now"
+            if notify then
+                notify("World Boss", tostring(def.Kind) .. " - " .. tostring(focus.map) .. " in " .. waitTxt, "info")
+            end
+        end
+        task.wait(0.25)
+        return
+    end
+
+    local part = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+    if not part then return end
+    if boss.standPart ~= part then
+        boss.standPart, boss.standY = part, part.Position.Y + 2
+        boss.notifyKey = nil
+        if notify then
+            notify("World Boss", tostring(def.Kind) .. " spawned - attacking", "success")
+        end
+    end
+    if focus.endsAt then boss.seenEnds = focus.endsAt end
+    boss.missingAt = nil
+
+    standOff(part, Config.farmOffset, boss.standY)
+    snapArmy(Config.armyReadyRadius)
+    local t0 = os.clock()
+    while Config.autoBoss and not stale() and part.Parent and os.clock() - t0 < 8
+        and not armyReady(h.Position, Config.armyReadyRadius) do
+        task.wait(0.15)
+        local hu = hum()
+        if not hu or hu.Health <= 0 then return end
+        if part.Parent then standOff(part, Config.farmOffset, boss.standY) end
+    end
+    if not Config.autoBoss or stale() or not part.Parent then return end
+    if not armyReady(h.Position, Config.armyReadyRadius) then return end
+    if os.clock() >= boss.nextPunch then
+        Punch:FireServer(model)
+        boss.nextPunch = os.clock() + math.max(0.5, Config.bossPunchDelay or 1)
+    end
+    if Config.autoSell and os.clock() - farm.lastSell > 20 then
+        farm.lastSell = os.clock()
+        task.spawn(function() sellPass() end)
+    end
+    if Config.armyBuySlot and os.clock() - farm.lastBuy > 30 then
+        farm.lastBuy = os.clock()
+        task.spawn(function() buySlot() end)
+    end
+    task.wait(0.15)
+end
+
+task.spawn(function()
+    while not stale() do
+        if Config.autoBoss then
+            local ok = pcall(bossStep)
+            -- bossStep returns early when no boss is due; always yield so the
+            -- idle loop cannot spin the Luau VM
+            task.wait(ok and 0.1 or 0.5)
+        else
+            task.wait(0.4)
+        end
+    end
+end)
+
+if Remotes:FindFirstChild("WinterVictory") then
+    Remotes.WinterVictory.OnClientEvent:Connect(function(gain)
+        if stale() then return end
+        if type(gain) == "number" and gain > 0 and notify then
+            notify("World Boss", "Victory +" .. math.floor(gain) .. " Snowflakes", "success")
+        end
+    end)
+end
+
 -- auto drum: park on the plot drum spot so the server keeps Drumming=true
 task.spawn(function()
     while not stale() do
-        if Config.autoDrum and not Config.farmEnabled and not Config.divineSniper then
+        if Config.autoDrum and not Config.farmEnabled and not Config.divineSniper and not bossConflict() then
             local spot = drumSpot()
             local h = hrp()
             if spot and h and (h.Position - spot.Position).Magnitude > 4 then
@@ -1893,6 +2265,7 @@ local sniper = { target = nil, gid = nil, untilT = 0, recoverUntil = 0, warnAt =
 
 local function zoneUnlocked(id)
     if not id or id == "Zone1" then return true end
+    if WINTER_NAME[id] then return winterActive() end
     return LP:GetAttribute(id .. "Unlocked") == true
 end
 
@@ -1934,7 +2307,7 @@ end
 task.spawn(function()
     while not stale() do
         local h, humanoid = hrp(), hum()
-        if not Config.divineSniper or Config.farmEnabled then
+        if not Config.divineSniper or Config.farmEnabled or bossConflict() then
             sniper.target, sniper.gid = nil, nil
             task.wait(0.4)
         elseif not h or not humanoid or humanoid.Health <= 0 then
@@ -1989,18 +2362,18 @@ task.spawn(function()
                         standOff(part, Config.farmOffset, sniper.standY)
                         local t0 = os.clock()
                         while Config.divineSniper and not stale() and os.clock() - t0 < 3
-                            and not armyNear(h.Position, Config.armyReadyRadius) do
+                            and not bossConflict() and not armyNear(h.Position, Config.armyReadyRadius) do
                             task.wait(0.15)
                             local hu = hum()
                             if not hu or hu.Health <= 0 then break end
                             if part.Parent then standOff(part, Config.farmOffset, sniper.standY) end
                         end
                         local hu = hum()
-                        if Config.divineSniper and not stale() and part.Parent and hu and hu.Health > 0
+                        if Config.divineSniper and not stale() and not bossConflict() and part.Parent and hu and hu.Health > 0
                             and armyNear(h.Position, Config.armyReadyRadius) then
                             Punch:FireServer(sniper.target)
                             local waitUntil = os.clock() + math.max(1, Config.farmDelay)
-                            while Config.divineSniper and not stale() and os.clock() < waitUntil do
+                            while Config.divineSniper and not stale() and os.clock() < waitUntil and not bossConflict() do
                                 task.wait(0.12)
                                 local hu2 = hum()
                                 if not hu2 or hu2.Health <= 0 then break end
@@ -2365,6 +2738,8 @@ farmToggle = FarmSub:AddToggle({ Name = "Auto Farm", Flag = "spa_farm", Default 
 
 farmZoneDropdown = FarmSub:AddDropdown({ Name = "Zone", Options = farmZoneOptions(), Default = "Auto",
     Flag = "spa_zone", Callback = function(v) Config.farmZone = v end })
+FarmSub:AddSlider({ Name = "Both Zones: Switch Every", Min = 15, Max = 300, Default = 60, Suffix = " s",
+    Flag = "spa_bothswitch", Callback = function(v) Config.bothWinterSwitch = tonumber(v) or 60 end })
 FarmSub:AddSlider({ Name = "Punch Delay", Min = 1, Max = 3, Default = 1, Suffix = " s",
     Flag = "spa_delay", Callback = function(v) Config.farmDelay = v end })
 offsetSlider = FarmSub:AddSlider({ Name = "Stand Off Distance", Min = 2, Max = 10, Default = 9, Suffix = " studs",
@@ -2391,6 +2766,13 @@ FarmSub:AddSlider({ Name = "Auto Punch Range", Min = 6, Max = 30, Default = 11, 
     Flag = "spa_punchrange", Callback = function(v) Config.autoPunchRange = v end })
 FarmSub:AddToggle({ Name = "Step Into Range", Default = true, Flag = "spa_punchstep",
     Callback = function(v) Config.autoPunchStep = v end })
+
+FarmSub:AddSection("World Boss (Winter Event)")
+bossToggle = FarmSub:AddToggle({ Name = "Auto World Boss", Flag = "spa_boss", Default = false,
+    Callback = function(v) Config.autoBoss = v end })
+FarmSub:AddSlider({ Name = "Arrive Before Spawn", Min = 0, Max = 120, Default = 20, Suffix = " s",
+    Flag = "spa_bosslead", Callback = function(v) Config.bossLead = v end })
+FarmSub:AddLabel({ Text = "Fights the arena boss with the army, then resumes farming." })
 
 FarmSub:AddSection("Farm Tiers (targets)")
 for _, tier in ipairs(TIER_LIST) do
@@ -2554,13 +2936,14 @@ TpSub:AddButton({ Name = "Teleport to Nearest Divine / Eternal / Transcendent",
     end })
 
 TpSub:AddSection("Zones")
-local zoneDropdown = TpSub:AddDropdown({ Name = "Zone", Options = unlockedZones(), Default = "Zone1",
+local zoneDropdown = TpSub:AddDropdown({ Name = "Zone", Options = travelZoneOptions(), Default = "Zone1",
     Flag = "spa_tpzone", Callback = function() end })
 TpSub:AddButton({ Name = "Teleport to Zone",
     Callback = function()
         local z = zoneDropdown:Get()
         if not z then return end
-        teleportTo(zoneAnchor(z))
+        local id = zoneIdFromOption(z)
+        teleportTo(zoneAnchor(id))
         notify("Teleport", z .. " " .. (ZONE_NAME[zoneNumber(z)] or ""), "success")
     end })
 TpSub:AddButton({ Name = "Teleport to Camp",
@@ -2586,9 +2969,11 @@ SafeSub:AddButton({ Name = "Panic - Disable All", Primary = true,
         Config.autoSell = false
         Config.armyBuySlot = false
         Config.divineSniper = false
+        Config.autoBoss = false
         if farmToggle then pcall(function() farmToggle:Set(false) end) end
         if drumToggle then pcall(function() drumToggle:Set(false) end) end
         if sniperToggle then pcall(function() sniperToggle:Set(false) end) end
+        if bossToggle then pcall(function() bossToggle:Set(false) end) end
         Config.speedEnabled = false
         Config.jumpEnabled = false
         Config.infJump = false
@@ -2689,9 +3074,11 @@ pcall(function() Library:LoadConfig("default") end)
 Config.farmEnabled = false
 Config.autoDrum = false
 Config.divineSniper = false
+Config.autoBoss = false
 if farmToggle then pcall(function() farmToggle:Set(false) end) end
 if drumToggle then pcall(function() drumToggle:Set(false) end) end
 if sniperToggle then pcall(function() sniperToggle:Set(false) end) end
+if bossToggle then pcall(function() bossToggle:Set(false) end) end
 
 -- old configs saved the pre-fix 6-stud offset, which lets the pet hit first
 if Config.farmOffset < 9 then Config.farmOffset = 9 end
@@ -2699,14 +3086,14 @@ if offsetSlider then pcall(function() offsetSlider:Set(Config.farmOffset) end) e
 
 -- keep the zone dropdown in step with unlocks
 task.spawn(function()
-    local last = table.concat(unlockedZones(), ",")
+    local last = table.concat(farmZoneOptions(), ",")
     while not stale() do
         task.wait(10)
-        local now = table.concat(unlockedZones(), ",")
+        local now = table.concat(farmZoneOptions(), ",")
         if now ~= last then
             last = now
             pcall(function()
-                zoneDropdown:SetOptions(unlockedZones())
+                zoneDropdown:SetOptions(travelZoneOptions())
                 zoneDropdown:Refresh()
                 if farmZoneDropdown then
                     farmZoneDropdown:SetOptions(farmZoneOptions())
@@ -2759,5 +3146,40 @@ getgenv().__spa = {
     playerPower = playerPower,
     creaturePower = function(kind, size)
         return creaturePower({ kind = kind, size = size or 3 })
+    end,
+    winterMapOf = winterMapOf,
+    zoneIdFromOption = zoneIdFromOption,
+    farmZoneOptions = farmZoneOptions,
+    travelZoneOptions = travelZoneOptions,
+    bossState = function()
+        local focus = bossFocus()
+        local model = focus and findBossModel(focus.def)
+        local now = workspace:GetServerTimeNow()
+        local function nextAt(mapId)
+            local ok, idx, at = pcall(WinterBossRules.nextBoss, now, mapId)
+            if ok then return idx, at end
+        end
+        local aIdx, aAt = nextAt("WinterA")
+        local bIdx, bAt = nextAt("WinterB")
+        return {
+            autoBoss = Config.autoBoss,
+            focus = focus and {
+                idx = focus.idx, kind = focus.def.Kind, map = focus.map,
+                active = focus.active, startsAt = focus.startsAt, endsAt = focus.endsAt,
+            } or nil,
+            model = model and model:GetFullName() or nil,
+            attr = RS:GetAttribute("WinterBoss"),
+            ends = RS:GetAttribute("WinterBossEnds"),
+            now = now,
+            resolved = boss.resolved,
+            seenEnds = boss.seenEnds,
+            nextA = { idx = aIdx, at = aAt, inT = aAt and (aAt - now) },
+            nextB = { idx = bIdx, at = bAt, inT = bAt and (bAt - now) },
+        }
+    end,
+    bossStep = bossStep,
+    bothWinter = function()
+        return { zone = bothWinter.zone, idleSince = bothWinter.idleSince,
+            switchedAt = bothWinter.switchedAt, desired = desiredZone() }
     end,
 }
